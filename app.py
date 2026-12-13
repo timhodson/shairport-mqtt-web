@@ -7,6 +7,7 @@ shairport-sync via MQTT and provides transport controls.
 """
 
 import json
+import os
 import queue
 import shutil
 import socket
@@ -16,7 +17,7 @@ import time
 import yaml
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
-from flask import Flask, render_template, jsonify, redirect, Response
+from flask import Flask, render_template, jsonify, redirect, request, Response
 
 app = Flask(__name__)
 
@@ -61,6 +62,8 @@ MPRIS_POLL_SECONDS = 1.5
 # update when it jumps (seek, track change) by more than this many seconds.
 POSITION_JUMP_SECONDS = 2.0
 LOOP_CYCLE = ["None", "Playlist", "Track"]
+# Only cover files from shairport-sync's cover art cache are read
+COVER_CACHE_PREFIX = "/tmp/shairport-sync/"
 DEFAULT_UNMUTE_VOLUME = 0.5
 unmute_volume = None  # MPRIS volume to restore on unmute
 mpris_error = ""  # last busctl failure, shown in /api/state for debugging
@@ -129,6 +132,11 @@ def _get_state_dict():
         "playback_status": state["playback_status"],
         "muted": state["muted"],
         "mpris": state["mpris"],
+        # MPRIS Volume as a percentage: the same position as the sender's
+        # AirPlay volume slider (100 = full volume, no attenuation)
+        "volume_percent": (round(state["mpris_volume"] * 100)
+                           if state["mpris"] and state["mpris_volume"] is not None
+                           else None),
         "mpris_error": mpris_error,
     }
 
@@ -340,6 +348,19 @@ def mpris_get(*props):
     return dict(zip(props, values))
 
 
+def shairport_client_name():
+    """Read the AirPlay client's name from shairport-sync's own D-Bus API."""
+    out = busctl("--json=short", "get-property", "org.gnome.ShairportSync",
+                 "/org/gnome/ShairportSync", "org.gnome.ShairportSync.RemoteControl",
+                 "ClientName")
+    if out is None:
+        return ""
+    try:
+        return json.loads(out)["data"]
+    except (ValueError, KeyError):
+        return ""
+
+
 def mpris_set(prop, signature, value):
     """Set an MPRIS player property; return True on success."""
     if isinstance(value, bool):
@@ -373,8 +394,10 @@ def _refresh_mpris():
     # the controls above keep working; the bar then falls back to prgr.
     now = time.monotonic()
     position = length = 0.0
+    metadata = {}
     progress = mpris_get("Position", "Metadata")
     if progress is not None:
+        metadata = progress["Metadata"]
         position = int(progress["Position"]) / 1e6  # microseconds
         length_entry = progress["Metadata"].get("mpris:length") or {}
         length = int(length_entry.get("data", 0)) / 1e6
@@ -399,9 +422,73 @@ def _refresh_mpris():
         "mpris_volume": volume,
         "muted": volume <= 0.001,
     }
+    # Session details normally arrive over MQTT only when a session starts,
+    # so after a restart mid-session they would be missing until the next
+    # one. (AirPlay 2 senders also never send the "prgr" that used to set
+    # active.) Fill them in from D-Bus.
+    if props["PlaybackStatus"] == "Playing":
+        new["active"] = True
+        if not state["client_name"]:
+            name = shairport_client_name()
+            if name:
+                new["client_name"] = name
+        new.update(track_details_from_mpris(metadata))
+
+    old_percent = round((state["mpris_volume"] or 0) * 100)
     changed = any(state[k] != v for k, v in new.items() if k != "mpris_volume")
+    changed = changed or round(volume * 100) != old_percent
     state.update(new)
     return changed or position_jumped
+
+
+def track_details_from_mpris(metadata):
+    """Title, artist, album and cover from MPRIS metadata, for any missing.
+
+    Like the session details, these arrive over MQTT only at the start of a
+    track, so they are blank after a restart until the next track.
+    """
+    def value(key):
+        return (metadata.get(key) or {}).get("data")
+
+    new = {}
+    artists = value("xesam:artist")
+    found = {
+        "title": value("xesam:title") or "",
+        "artist": ", ".join(artists) if isinstance(artists, list) else (artists or ""),
+        "album": value("xesam:album") or "",
+    }
+    for key, text in found.items():
+        if text and not state[key]:
+            new[key] = text
+
+    art_url = value("mpris:artUrl") or ""
+    if state["cover_art"] is None and art_url.startswith("file://"):
+        path = os.path.realpath(art_url[len("file://"):])
+        if path.startswith(COVER_CACHE_PREFIX):
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError:
+                data = b""
+            if data:
+                state["cover_art"] = data
+                state["cover_art_type"] = ("image/png" if data[:8] == b"\x89PNG\r\n\x1a\n"
+                                           else "image/jpeg")
+                new["cover_version"] = state["cover_version"] + 1
+    return new
+
+
+def mpris_set_volume(percent):
+    """Set the AirPlay volume to percent (0-100) via MPRIS."""
+    with mpris_lock:
+        refresh_mpris()
+        if not state["mpris"]:
+            return False
+        ok = mpris_set("Volume", "d", max(0, min(100, percent)) / 100)
+        if ok:
+            refresh_mpris()
+            notify_clients()
+        return ok
 
 
 def mpris_poll_loop():
@@ -507,6 +594,20 @@ def get_cover():
     else:
         # Redirect to placeholder
         return redirect("/static/placeholder.svg")
+
+
+@app.route("/api/volume", methods=["POST"])
+def set_volume():
+    """Set the volume: JSON {"percent": 0-100}. Needs MPRIS."""
+    body = request.get_json(silent=True) or {}
+    try:
+        percent = float(body["percent"])
+    except (KeyError, TypeError, ValueError):
+        return jsonify({"error": "expected JSON {\"percent\": 0-100}"}), 400
+    if mpris_set_volume(percent):
+        return jsonify({"success": True, "percent": round(percent)})
+    return jsonify({"error": "setting the volume needs shairport-sync's MPRIS "
+                             "interface, which is not available"}), 503
 
 
 @app.route("/api/control/<command>", methods=["POST"])
