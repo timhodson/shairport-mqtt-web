@@ -22,6 +22,7 @@ install-service:
 	sudo cp config.yaml.example $(INSTALL_DIR)/ 2>/dev/null || true
 	cd $(INSTALL_DIR) && sudo python3 -m venv .venv && sudo $(INSTALL_DIR)/.venv/bin/pip install poetry && sudo $(INSTALL_DIR)/.venv/bin/poetry install --only main
 	@echo "Installing systemd service..."
+	id shairport-web >/dev/null 2>&1 || sudo useradd --system --no-create-home --shell /usr/sbin/nologin shairport-web
 	sudo cp $(SERVICE_FILE) /etc/systemd/system/
 	sudo systemctl daemon-reload
 	sudo systemctl enable shairport-mqtt-web
@@ -44,6 +45,7 @@ redeploy:
 	-sudo systemctl stop shairport-mqtt-web
 	@echo "Updating files..."
 	sudo cp -r app.py gunicorn.conf.py templates static pyproject.toml poetry.lock $(INSTALL_DIR)/
+	id shairport-web >/dev/null 2>&1 || sudo useradd --system --no-create-home --shell /usr/sbin/nologin shairport-web
 	sudo cp $(SERVICE_FILE) /etc/systemd/system/
 	@echo "Installing dependencies..."
 	cd $(INSTALL_DIR) && sudo $(INSTALL_DIR)/.venv/bin/poetry install --only main

@@ -2,17 +2,29 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="theme-color" content="#111522">
     <title>Shairport-Sync Now Playing</title>
     <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-    <div class="container">
-        <div class="player">
-            <div class="cover-container">
-                <img id="cover-art" src="/api/cover" alt="Album Art" onerror="this.src='/static/placeholder.svg'">
-            </div>
+    <div class="backdrop" aria-hidden="true">
+        <img id="backdrop-art" src="/static/placeholder.svg" alt="">
+    </div>
 
+    <button id="fullscreen-btn" class="icon-btn fullscreen-btn" onclick="toggleFullscreen()" title="Full screen (F)">
+        <svg id="fs-enter" viewBox="0 0 24 24" fill="currentColor"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+        <svg id="fs-exit" viewBox="0 0 24 24" fill="currentColor" hidden><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>
+    </button>
+
+    <main class="player">
+        <div class="cover-container" ondblclick="toggleFullscreen()">
+            <img id="cover-art" src="/api/cover" alt="Album Art" onerror="this.src='/static/placeholder.svg'">
+        </div>
+
+        <section class="info">
             <div class="metadata">
                 <div id="title" class="title">Not Playing</div>
                 <div id="artist" class="artist"></div>
@@ -30,55 +42,51 @@
             </div>
 
             <div class="controls">
-                <button class="control-btn" onclick="sendCommand('previous')" title="Previous">
-                    <svg viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/>
-                    </svg>
-                </button>
-                <button class="control-btn play-btn" onclick="sendCommand('playpause')" title="Play/Pause">
-                    <svg id="play-icon" viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M8 5v14l11-7z"/>
-                    </svg>
-                </button>
-                <button class="control-btn" onclick="sendCommand('next')" title="Next">
-                    <svg viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>
-                    </svg>
-                </button>
-            </div>
-
-            <div class="secondary-controls">
                 <button id="shuffle-btn" class="control-btn small" onclick="sendCommand('shuffle')" title="Shuffle">
                     <svg viewBox="0 0 24 24" fill="currentColor">
                         <path d="M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/>
                     </svg>
                 </button>
-                <button class="control-btn small" onclick="sendCommand('volumedown')" title="Volume Down">
-                    <svg viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M18.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM5 9v6h4l5 5V4L9 9H5z"/>
-                    </svg>
+                <button class="control-btn" onclick="sendCommand('previous')" title="Previous">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
                 </button>
-                <button class="control-btn small" onclick="sendCommand('mute')" title="Mute">
-                    <svg viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>
-                    </svg>
+                <button class="control-btn play-btn" onclick="sendCommand('playpause')" title="Play/Pause">
+                    <svg id="play-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                    <svg id="pause-icon" viewBox="0 0 24 24" fill="currentColor" hidden><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
                 </button>
-                <button class="control-btn small" onclick="sendCommand('volumeup')" title="Volume Up">
-                    <svg viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
-                    </svg>
+                <button class="control-btn" onclick="sendCommand('next')" title="Next">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
                 </button>
                 <button id="repeat-btn" class="control-btn small" onclick="sendCommand('repeat')" title="Repeat">
-                    <svg viewBox="0 0 24 24" fill="currentColor">
+                    <svg id="repeat-icon" viewBox="0 0 24 24" fill="currentColor">
                         <path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/>
+                    </svg>
+                    <svg id="repeat-one-icon" viewBox="0 0 24 24" fill="currentColor" hidden>
+                        <path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zm-4-2V9h-1l-2 1v1h1.5v4H13z"/>
                     </svg>
                 </button>
             </div>
 
-            <div id="client-info" class="client-info"></div>
-            <div id="status" class="status"></div>
-        </div>
-    </div>
+            <div class="volume-controls">
+                <button id="mute-btn" class="control-btn small" onclick="sendCommand('mute')" title="Mute">
+                    <svg id="mute-off-icon" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>
+                    </svg>
+                </button>
+                <button class="control-btn small" onclick="sendCommand('volumedown')" title="Volume Down">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM5 9v6h4l5 5V4L9 9H5z"/></svg>
+                </button>
+                <button class="control-btn small" onclick="sendCommand('volumeup')" title="Volume Up">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+                </button>
+            </div>
+
+            <div class="footer">
+                <span id="client-info" class="client-info"></span>
+                <span id="status" class="status inactive">Inactive</span>
+            </div>
+        </section>
+    </main>
 
     <script>
         let lastCoverVersion = -1;
@@ -102,7 +110,7 @@
             const remainingEl = document.getElementById('remaining');
 
             if (progressState.duration > 0) {
-                // Calculate interpolated elapsed time
+                // Interpolate between server updates
                 let elapsed = progressState.elapsed;
                 if (progressState.active) {
                     const timeSinceUpdate = (Date.now() - progressState.lastUpdate) / 1000;
@@ -121,73 +129,57 @@
             }
         }
 
+        function setHidden(id, hidden) {
+            // toggleAttribute, not .hidden: these are SVG elements
+            document.getElementById(id).toggleAttribute('hidden', hidden);
+        }
+
         function updateUI(state) {
             document.getElementById('title').textContent = state.title || 'Not Playing';
             document.getElementById('artist').textContent = state.artist || '';
             document.getElementById('album').textContent = state.album || '';
+            document.getElementById('client-info').textContent =
+                state.client_name ? `Playing from ${state.client_name}` : '';
 
-            if (state.client_name) {
-                document.getElementById('client-info').textContent = `Playing from: ${state.client_name}`;
-            } else {
-                document.getElementById('client-info').textContent = '';
-            }
-
-            // Update shuffle button state
-            const shuffleBtn = document.getElementById('shuffle-btn');
-            if (state.shuffle) {
-                shuffleBtn.classList.add('active');
-            } else {
-                shuffleBtn.classList.remove('active');
-            }
-
-            // Update repeat button state
+            // Shuffle / repeat / mute state (from MPRIS when available)
+            document.getElementById('shuffle-btn').classList.toggle('active', !!state.shuffle);
             const repeatBtn = document.getElementById('repeat-btn');
-            if (state.repeat) {
-                repeatBtn.classList.add('active');
-            } else {
-                repeatBtn.classList.remove('active');
+            repeatBtn.classList.toggle('active', !!state.repeat);
+            const repeatOne = state.loop_status === 'Track';
+            setHidden('repeat-icon', repeatOne);
+            setHidden('repeat-one-icon', !repeatOne);
+            repeatBtn.title = repeatOne ? 'Repeat: one' : (state.repeat ? 'Repeat: all' : 'Repeat: off');
+            document.getElementById('mute-btn').classList.toggle('active', !!state.muted);
+
+            // Play / pause icon: MPRIS play state if known, else session activity
+            const playing = state.mpris ? state.playing : state.active;
+            setHidden('play-icon', playing);
+            setHidden('pause-icon', !playing);
+
+            // Cover art only when the version changes
+            if (state.cover_version !== lastCoverVersion) {
+                const src = state.has_cover ? '/api/cover?v=' + state.cover_version : '/static/placeholder.svg';
+                document.getElementById('cover-art').src = src;
+                document.getElementById('backdrop-art').src = src;
+                lastCoverVersion = state.cover_version;
             }
 
-            // Update cover art only when version changes
-            const coverImg = document.getElementById('cover-art');
-            if (state.has_cover) {
-                if (state.cover_version !== lastCoverVersion) {
-                    coverImg.src = '/api/cover?v=' + state.cover_version;
-                    lastCoverVersion = state.cover_version;
-                }
-            } else {
-                if (lastCoverVersion !== state.cover_version) {
-                    coverImg.src = '/static/placeholder.svg';
-                    lastCoverVersion = state.cover_version;
-                }
-            }
-
-            // Update progress state from server
             progressState.elapsed = state.elapsed;
             progressState.duration = state.duration;
             progressState.lastUpdate = Date.now();
-            progressState.active = state.active;
+            progressState.active = state.mpris ? state.playing : state.active;
             updateProgressDisplay();
 
-            // Update status indicator
             const statusEl = document.getElementById('status');
-            if (state.active) {
-                statusEl.textContent = 'Active';
-                statusEl.className = 'status active';
-            } else {
-                statusEl.textContent = 'Inactive';
-                statusEl.className = 'status inactive';
-            }
+            statusEl.textContent = state.active ? 'Active' : 'Inactive';
+            statusEl.className = state.active ? 'status active' : 'status inactive';
         }
 
-        // Update progress display every second for smooth interpolation
         setInterval(updateProgressDisplay, 1000);
 
         async function sendCommand(command) {
             try {
-                const response = await fetch(`/api/control/${command}`, {
-                    method: 'POST'
-                });
+                const response = await fetch(`/api/control/${command}`, { method: 'POST' });
                 const result = await response.json();
                 if (!result.success) {
                     console.error('Command failed:', result.error);
@@ -197,19 +189,55 @@
             }
         }
 
-        // Connect to Server-Sent Events for real-time updates
+        // ---- Full screen ----
+        function isFullscreen() {
+            return !!(document.fullscreenElement || document.webkitFullscreenElement);
+        }
+
+        function toggleFullscreen() {
+            const el = document.documentElement;
+            if (isFullscreen()) {
+                (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+            } else if (el.requestFullscreen) {
+                el.requestFullscreen().catch(err => console.error('Fullscreen failed:', err));
+            } else if (el.webkitRequestFullscreen) {
+                el.webkitRequestFullscreen();
+            }
+        }
+
+        function onFullscreenChange() {
+            const fs = isFullscreen();
+            document.body.classList.toggle('is-fullscreen', fs);
+            setHidden('fs-enter', fs);
+            setHidden('fs-exit', !fs);
+        }
+        document.addEventListener('fullscreenchange', onFullscreenChange);
+        document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+
+        document.addEventListener('keydown', (e) => {
+            if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                toggleFullscreen();
+            }
+        });
+
+        // Hide the cursor and the full screen button when idle
+        let idleTimer = null;
+        function wake() {
+            document.body.classList.remove('idle');
+            clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => document.body.classList.add('idle'), 3000);
+        }
+        ['mousemove', 'mousedown', 'touchstart', 'keydown'].forEach(ev =>
+            document.addEventListener(ev, wake, { passive: true }));
+        wake();
+
+        // ---- Server-Sent Events ----
         function connectSSE() {
             const eventSource = new EventSource('/api/events');
-
-            eventSource.onmessage = function(event) {
-                const state = JSON.parse(event.data);
-                updateUI(state);
-            };
-
-            eventSource.onerror = function(error) {
+            eventSource.onmessage = (event) => updateUI(JSON.parse(event.data));
+            eventSource.onerror = (error) => {
                 console.error('SSE connection error:', error);
                 eventSource.close();
-                // Reconnect after 3 seconds
                 setTimeout(connectSSE, 3000);
             };
         }

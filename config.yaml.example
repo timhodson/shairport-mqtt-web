@@ -13,3 +13,9 @@ server:
   host: "0.0.0.0"
   port: 5001
   debug: false
+
+# Shuffle, repeat, mute and play/pause state use shairport-sync's MPRIS
+# interface on the system D-Bus (needs shairport-sync built with mpris and
+# this app running on the same machine). Set enabled: false to turn it off.
+mpris:
+  enabled: true
