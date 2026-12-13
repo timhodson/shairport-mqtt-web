@@ -143,7 +143,7 @@ So these three use shairport-sync's [MPRIS](https://specifications.freedesktop.o
 
 The app also checks MPRIS every 1.5 s, so the shuffle, repeat, mute and play/pause buttons show the real state.
 
-MPRIS also drives the progress bar: its `Position` and the track's `mpris:length`. AirPlay 2 senders never send shairport-sync the progress (`prgr`) message, so it never reaches MQTT. The `prgr` path is kept as a fallback for AirPlay 1 senders.
+MPRIS also drives the progress bar: its `Position` and the track's `mpris:length`. AirPlay 2 senders never send shairport-sync the progress (`prgr`) message, so it never reaches MQTT. The bar falls back to `prgr` when MPRIS isn't available. shairport-sync's MPRIS reports the position for AirPlay 1 sessions too.
 
 This needs the app to run on the same machine as shairport-sync, built with MPRIS support. Check with:
 
