@@ -11,10 +11,16 @@ Type=simple
 # Create it with: sudo useradd --system --no-create-home --shell /usr/sbin/nologin shairport-web
 User=shairport-web
 Group=shairport-web
-# The same sandbox DynamicUser=yes gave
+# Most of the sandbox DynamicUser=yes gave
 ProtectSystem=strict
 ProtectHome=read-only
-PrivateTmp=yes
+# Not private: the app reads cover art from shairport-sync's cache in
+# /tmp/shairport-sync/ (MPRIS mpris:artUrl) when MQTT hasn't sent one yet.
+# ProtectSystem=strict keeps the shared /tmp read-only, so temp files
+# (gunicorn's worker heartbeat) go to a private runtime directory instead.
+PrivateTmp=no
+RuntimeDirectory=shairport-mqtt-web
+Environment=TMPDIR=/run/shairport-mqtt-web
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes
 RemoveIPC=yes

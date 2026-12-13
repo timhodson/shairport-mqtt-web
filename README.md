@@ -10,7 +10,8 @@ A Flask web application that displays now-playing information from [shairport-sy
 - Album artwork, with a blurred copy of it as the page background
 - Landscape layout for a TV or monitor (e.g. 1280×720) that stacks on phones
 - Full screen: the corner button, the <kbd>F</kbd> key, or double-click the artwork; the button and cursor hide when idle
-- Transport controls: play/pause, previous, next, volume up/down
+- Transport controls: play/pause, previous, next
+- Volume slider with a percentage label, matching the sender's AirPlay volume slider (falls back to volume up/down buttons without MPRIS)
 - Shuffle, repeat (off / all / one) and mute, with buttons that show the current state (see [Shuffle, repeat and mute](#shuffle-repeat-and-mute))
 - Shows active AirPlay client name
 
@@ -140,8 +141,11 @@ So these three use shairport-sync's [MPRIS](https://specifications.freedesktop.o
 | Shuffle | Toggles MPRIS `Shuffle` |
 | Repeat | Cycles MPRIS `LoopStatus`: `None` → `Playlist` → `Track` |
 | Mute | Sets MPRIS `Volume` to 0, then back to the previous volume |
+| Volume slider | Sets MPRIS `Volume`. 100% is the sender's AirPlay slider at full, with no attenuation. The scale is in decibels, so 50% sounds much quieter than half |
 
 The app also checks MPRIS every 1.5 s, so the shuffle, repeat, mute and play/pause buttons show the real state.
+
+Session and track details (Active, the sender's name, title, artist, album, cover art) normally arrive over MQTT only when a session or track starts. After a restart mid-track, the app fills in any missing ones from D-Bus instead (cover art from shairport-sync's cache in `/tmp/shairport-sync/`).
 
 MPRIS also drives the progress bar: its `Position` and the track's `mpris:length`. AirPlay 2 senders never send shairport-sync the progress (`prgr`) message, so it never reaches MQTT. The bar falls back to `prgr` when MPRIS isn't available. shairport-sync's MPRIS reports the position for AirPlay 1 sessions too.
 
@@ -170,6 +174,7 @@ Whether shuffle and repeat take effect is up to the app playing on the sending d
 | `/api/events` | GET | Server-Sent Events stream of state changes |
 | `/api/cover` | GET | Current album artwork |
 | `/api/control/<command>` | POST | Send transport control |
+| `/api/volume` | POST | Set the volume: JSON `{"percent": 0-100}` (needs MPRIS) |
 
 ### Available Commands
 
