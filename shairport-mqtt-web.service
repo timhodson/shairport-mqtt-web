@@ -1,17 +1,30 @@
 [Unit]
 Description=Shairport-Sync MQTT Web Interface
-After=network-online.target
+After=network-online.target dbus.service
 Wants=network-online.target
 
 [Service]
 Type=simple
-DynamicUser=yes
+# A static system user, not DynamicUser=yes: the app calls shairport-sync's
+# MPRIS interface on the system D-Bus via busctl, and dbus-daemon drops
+# connections from dynamic users ("Transport endpoint is not connected").
+# Create it with: sudo useradd --system --no-create-home --shell /usr/sbin/nologin shairport-web
+User=shairport-web
+Group=shairport-web
+# The same sandbox DynamicUser=yes gave
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
 StateDirectory=shairport-mqtt-web
 WorkingDirectory=/opt/shairport-mqtt-web
 ExecStart=/opt/shairport-mqtt-web/.venv/bin/gunicorn app:app
 Restart=on-failure
 RestartSec=5
 Environment=PATH=/opt/shairport-mqtt-web/.venv/bin:/usr/bin
+Environment=PYTHONUNBUFFERED=1
 
 [Install]
 WantedBy=multi-user.target

@@ -8,7 +8,11 @@ shairport-sync via MQTT and provides transport controls.
 
 import json
 import queue
+import shutil
 import socket
+import subprocess
+import threading
+import time
 import yaml
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
@@ -33,8 +37,27 @@ state = {
     "progress_end": 0,
     "progress_version": 0,  # Incremented when progress changes
     "shuffle": False,  # Shuffle mode
-    "repeat": False,   # Repeat mode
+    "repeat": False,   # Repeat mode (any loop status other than None)
+    "loop_status": "None",  # MPRIS LoopStatus: None, Playlist or Track
+    "playback_status": "",  # MPRIS PlaybackStatus: Playing, Paused, Stopped
+    "mpris_volume": None,  # MPRIS Volume, 0.0 to 1.0
+    "muted": False,
+    "mpris": False,  # True while shairport's MPRIS interface is reachable
 }
+
+# Shairport-sync's MPRIS interface on the system D-Bus. With an AirPlay 2
+# session this is the only way to set shuffle, repeat or an absolute volume:
+# the MQTT remote topic has no repeat command, and "mutetoggle" is a DACP-only
+# command that shairport 5.x forwards to AirPlay 2 clients as media-remote
+# command 18 (skip backward), which replays a few seconds of the track.
+MPRIS_DEST = "org.mpris.MediaPlayer2.ShairportSync"
+MPRIS_PATH = "/org/mpris/MediaPlayer2"
+MPRIS_IFACE = "org.mpris.MediaPlayer2.Player"
+MPRIS_POLL_SECONDS = 1.5
+LOOP_CYCLE = ["None", "Playlist", "Track"]
+DEFAULT_UNMUTE_VOLUME = 0.5
+unmute_volume = None  # MPRIS volume to restore on unmute
+mpris_error = ""  # last busctl failure, shown in /api/state for debugging
 
 # Audio sample rate (standard for AirPlay)
 SAMPLE_RATE = 44100
@@ -78,6 +101,12 @@ def get_state_dict():
         "remaining": round(remaining, 1),
         "shuffle": state["shuffle"],
         "repeat": state["repeat"],
+        "loop_status": state["loop_status"],
+        "playing": state["playback_status"] == "Playing",
+        "playback_status": state["playback_status"],
+        "muted": state["muted"],
+        "mpris": state["mpris"],
+        "mpris_error": mpris_error,
     }
 
 
@@ -186,14 +215,14 @@ def on_message(client, userdata, msg):
     elif topic_key == "pend":
         # Playback ended/paused - keep metadata but stop progress
         state["active"] = False
-    elif topic_key == "shsw":
+    elif topic_key == "shsw" and not state["mpris"]:
         # Shuffle state: 0=off, 1=on
         try:
             shuffle_value = int(msg.payload.decode("utf-8"))
             state["shuffle"] = (shuffle_value == 1)
         except (ValueError, UnicodeDecodeError):
             pass
-    elif topic_key == "rpte":
+    elif topic_key == "rpte" and not state["mpris"]:
         # Repeat state: 0=off, 1=one, 2=all
         try:
             repeat_value = int(msg.payload.decode("utf-8"))
@@ -251,6 +280,116 @@ def setup_mqtt():
         mqtt_client.loop_start()
     except Exception as e:
         print(f"Failed to connect to MQTT broker: {e}")
+
+
+def busctl(*args, timeout=3):
+    """Run busctl against the system bus; return stdout, or None on failure."""
+    global mpris_error
+    if not shutil.which("busctl"):
+        mpris_error = "busctl not found on PATH"
+        return None
+    try:
+        result = subprocess.run(
+            ["busctl", "--system", *args],
+            capture_output=True, text=True, timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        error = f"busctl {args[0]}: {e}"
+    else:
+        if result.returncode == 0:
+            mpris_error = ""
+            return result.stdout
+        error = f"busctl {args[0]} exit {result.returncode}: {result.stderr.strip()}"
+    if error != mpris_error:
+        print(f"MPRIS: {error}", flush=True)
+    mpris_error = error
+    return None
+
+
+def mpris_get(*props):
+    """Read MPRIS player properties; return a dict, or None if unavailable."""
+    out = busctl("-j", "get-property", MPRIS_DEST, MPRIS_PATH, MPRIS_IFACE, *props)
+    if out is None:
+        return None
+    values = [json.loads(line)["data"] for line in out.splitlines() if line.strip()]
+    if len(values) != len(props):
+        return None
+    return dict(zip(props, values))
+
+
+def mpris_set(prop, signature, value):
+    """Set an MPRIS player property; return True on success."""
+    if isinstance(value, bool):
+        value = "true" if value else "false"
+    return busctl("set-property", MPRIS_DEST, MPRIS_PATH, MPRIS_IFACE,
+                  prop, signature, str(value)) is not None
+
+
+def refresh_mpris():
+    """Pull shuffle, repeat, play state and volume from MPRIS into state.
+
+    Returns True if anything visible changed.
+    """
+    props = mpris_get("Shuffle", "LoopStatus", "PlaybackStatus", "Volume")
+    if props is None:
+        changed = state["mpris"]
+        state["mpris"] = False
+        return changed
+
+    volume = float(props["Volume"])
+    new = {
+        "mpris": True,
+        "shuffle": bool(props["Shuffle"]),
+        "loop_status": props["LoopStatus"],
+        "repeat": props["LoopStatus"] != "None",
+        "playback_status": props["PlaybackStatus"],
+        "mpris_volume": volume,
+        "muted": volume <= 0.001,
+    }
+    changed = any(state[k] != v for k, v in new.items() if k != "mpris_volume")
+    state.update(new)
+    return changed
+
+
+def mpris_poll_loop():
+    """Background thread: poll MPRIS and push changes to SSE clients."""
+    while True:
+        try:
+            if refresh_mpris():
+                notify_clients()
+        except Exception as e:  # keep polling whatever happens
+            print(f"MPRIS poll error: {e}")
+        time.sleep(MPRIS_POLL_SECONDS)
+
+
+def mpris_command(command):
+    """Handle shuffle, repeat and mute via MPRIS.
+
+    Returns True if handled, False if MPRIS is unavailable (caller falls back
+    to MQTT where that makes sense).
+    """
+    global unmute_volume
+    refresh_mpris()
+    if not state["mpris"]:
+        return False
+
+    ok = False
+    if command == "shuffle":
+        ok = mpris_set("Shuffle", "b", not state["shuffle"])
+    elif command == "repeat":
+        current = state["loop_status"]
+        idx = LOOP_CYCLE.index(current) if current in LOOP_CYCLE else 0
+        ok = mpris_set("LoopStatus", "s", LOOP_CYCLE[(idx + 1) % len(LOOP_CYCLE)])
+    elif command == "mute":
+        if state["muted"]:
+            ok = mpris_set("Volume", "d", unmute_volume or DEFAULT_UNMUTE_VOLUME)
+        else:
+            unmute_volume = state["mpris_volume"]
+            ok = mpris_set("Volume", "d", 0.0)
+    if ok:
+        refresh_mpris()
+        notify_clients()
+    return ok
 
 
 @app.route("/")
@@ -320,9 +459,20 @@ def control(command):
     - volumeup: Increase volume
     - volumedown: Decrease volume
     - stop: Stop playback
-    - shuffle: Toggle shuffle
-    - repeat: Toggle repeat
+    - shuffle: Toggle shuffle (MPRIS, falling back to MQTT shuffle_songs)
+    - repeat: Cycle repeat off / all / one (MPRIS only)
+    - mute: Toggle mute by setting the volume to 0 and back (MPRIS only)
     """
+    command = command.lower()
+
+    # Shuffle, repeat and mute go through MPRIS (see MPRIS_DEST above)
+    if command in ("shuffle", "repeat", "mute"):
+        if mpris_command(command):
+            return jsonify({"success": True, "command": command, "via": "mpris"})
+        if command != "shuffle":
+            return jsonify({"error": f"{command} needs shairport-sync's MPRIS "
+                                     "interface, which is not available"}), 503
+
     if not mqtt_client:
         return jsonify({"error": "MQTT not connected"}), 503
 
@@ -336,13 +486,11 @@ def control(command):
         "previous": "previtem",
         "volumeup": "volumeup",
         "volumedown": "volumedown",
-        "mute": "mutetoggle",
         "stop": "stop",
-        "shuffle": "shuffle_songs",
-        "repeat": "repeat",
+        "shuffle": "shuffle_songs",  # fallback only; MPRIS is tried first
     }
 
-    dacp_command = command_map.get(command.lower())
+    dacp_command = command_map.get(command)
     if not dacp_command:
         return jsonify({"error": f"Unknown command: {command}"}), 400
 
@@ -363,6 +511,9 @@ def init_app():
     if config is None:
         config = load_config()
         setup_mqtt()
+        if config.get("mpris", {}).get("enabled", True) and shutil.which("busctl"):
+            threading.Thread(target=mpris_poll_loop, daemon=True).start()
+            print("Polling shairport-sync MPRIS for shuffle/repeat/play state", flush=True)
 
 
 # Initialize on module load for Gunicorn compatibility
