@@ -7,6 +7,7 @@ shairport-sync via MQTT and provides transport controls.
 """
 
 import json
+import math
 import os
 import queue
 import shutil
@@ -47,6 +48,8 @@ state = {
     "mpris_position": 0.0,  # seconds into the track, from MPRIS Position
     "mpris_length": 0.0,  # track length in seconds, from MPRIS mpris:length
     "mpris_position_at": 0.0,  # time.monotonic() when mpris_position was read
+    "mpris_trackid": "",  # MPRIS mpris:trackid of the current track
+    "ended_trackid": "",  # trackid playing when the last session ended
 }
 
 # Shairport-sync's MPRIS interface on the system D-Bus. With an AirPlay 2
@@ -171,6 +174,12 @@ def on_connect(client, userdata, flags, reason_code, properties=None):
 
 def on_message(client, userdata, msg):
     """Callback when MQTT message received."""
+    # Same lock as the MPRIS poll, which also writes track details and cover
+    with mpris_lock:
+        _on_message(msg)
+
+
+def _on_message(msg):
     topic = msg.topic
     base_topic = config["mqtt"]["topic"]
 
@@ -235,6 +244,8 @@ def on_message(client, userdata, msg):
         state["genre"] = ""
         state["cover_art"] = None
         state["cover_version"] += 1
+        # MPRIS can still describe this track for a while; don't refill from it
+        state["ended_trackid"] = state["mpris_trackid"]
         print("Playback session ended")
     elif topic_key == "play_start":
         state["active"] = True
@@ -398,6 +409,7 @@ def _refresh_mpris():
     progress = mpris_get("Position", "Metadata")
     if progress is not None:
         metadata = progress["Metadata"]
+        state["mpris_trackid"] = (metadata.get("mpris:trackid") or {}).get("data", "")
         position = int(progress["Position"]) / 1e6  # microseconds
         length_entry = progress["Metadata"].get("mpris:length") or {}
         length = int(length_entry.get("data", 0)) / 1e6
@@ -426,7 +438,10 @@ def _refresh_mpris():
     # so after a restart mid-session they would be missing until the next
     # one. (AirPlay 2 senders also never send the "prgr" that used to set
     # active.) Fill them in from D-Bus.
-    if props["PlaybackStatus"] == "Playing":
+    # Not for the track that was playing when the last session ended: MPRIS
+    # can keep describing it (and saying Playing) for a while afterwards.
+    ended_track = bool(state["mpris_trackid"]) and state["mpris_trackid"] == state["ended_trackid"]
+    if props["PlaybackStatus"] == "Playing" and not ended_track:
         new["active"] = True
         if not state["client_name"]:
             name = shairport_client_name()
@@ -603,7 +618,10 @@ def set_volume():
     try:
         percent = float(body["percent"])
     except (KeyError, TypeError, ValueError):
+        percent = math.nan
+    if not math.isfinite(percent):
         return jsonify({"error": "expected JSON {\"percent\": 0-100}"}), 400
+    percent = max(0.0, min(100.0, percent))
     if mpris_set_volume(percent):
         return jsonify({"success": True, "percent": round(percent)})
     return jsonify({"error": "setting the volume needs shairport-sync's MPRIS "

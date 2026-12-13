@@ -189,6 +189,8 @@
         let volumeHeldUntil = 0;   // ignore server updates while dragging, and just after
         let volumeSendTimer = null;
         let volumeLastSent = 0;
+        let volumeInFlight = false;  // one request at a time, so the last value wins
+        let volumePending = null;    // newest value waiting for the in-flight request
 
         function showVolume(percent) {
             volumeSlider.value = percent;
@@ -207,12 +209,26 @@
         }
 
         function sendVolume(percent) {
+            if (volumeInFlight) {
+                volumePending = percent;
+                return;
+            }
+            volumeInFlight = true;
             volumeLastSent = Date.now();
             fetch('/api/volume', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ percent: percent })
-            }).catch(err => console.error('Failed to set volume:', err));
+            })
+                .catch(err => console.error('Failed to set volume:', err))
+                .finally(() => {
+                    volumeInFlight = false;
+                    if (volumePending !== null) {
+                        const next = volumePending;
+                        volumePending = null;
+                        sendVolume(next);
+                    }
+                });
         }
 
         volumeSlider.addEventListener('input', () => {
