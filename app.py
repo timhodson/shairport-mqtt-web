@@ -43,6 +43,9 @@ state = {
     "mpris_volume": None,  # MPRIS Volume, 0.0 to 1.0
     "muted": False,
     "mpris": False,  # True while shairport's MPRIS interface is reachable
+    "mpris_position": 0.0,  # seconds into the track, from MPRIS Position
+    "mpris_length": 0.0,  # track length in seconds, from MPRIS mpris:length
+    "mpris_position_at": 0.0,  # time.monotonic() when mpris_position was read
 }
 
 # Shairport-sync's MPRIS interface on the system D-Bus. With an AirPlay 2
@@ -54,6 +57,9 @@ MPRIS_DEST = "org.mpris.MediaPlayer2.ShairportSync"
 MPRIS_PATH = "/org/mpris/MediaPlayer2"
 MPRIS_IFACE = "org.mpris.MediaPlayer2.Player"
 MPRIS_POLL_SECONDS = 1.5
+# The browser interpolates progress between updates, so only push a position
+# update when it jumps (seek, track change) by more than this many seconds.
+POSITION_JUMP_SECONDS = 2.0
 LOOP_CYCLE = ["None", "Playlist", "Track"]
 DEFAULT_UNMUTE_VOLUME = 0.5
 unmute_volume = None  # MPRIS volume to restore on unmute
@@ -81,7 +87,15 @@ def get_state_dict():
     duration = 0
     elapsed = 0
     remaining = 0
-    if state["progress_end"] > state["progress_start"]:
+    if state["mpris"] and state["mpris_length"] > 0:
+        # AirPlay 2 senders never send the RTP "prgr" progress, so use MPRIS
+        duration = state["mpris_length"]
+        elapsed = state["mpris_position"]
+        if state["playback_status"] == "Playing":
+            elapsed += time.monotonic() - state["mpris_position_at"]
+        elapsed = min(elapsed, duration)
+        remaining = max(0, duration - elapsed)
+    elif state["progress_end"] > state["progress_start"]:
         duration = (state["progress_end"] - state["progress_start"]) / SAMPLE_RATE
         elapsed = (state["progress_current"] - state["progress_start"]) / SAMPLE_RATE
         remaining = max(0, duration - elapsed)
@@ -308,7 +322,7 @@ def busctl(*args, timeout=3):
 
 def mpris_get(*props):
     """Read MPRIS player properties; return a dict, or None if unavailable."""
-    out = busctl("-j", "get-property", MPRIS_DEST, MPRIS_PATH, MPRIS_IFACE, *props)
+    out = busctl("--json=short", "get-property", MPRIS_DEST, MPRIS_PATH, MPRIS_IFACE, *props)
     if out is None:
         return None
     values = [json.loads(line)["data"] for line in out.splitlines() if line.strip()]
@@ -330,11 +344,27 @@ def refresh_mpris():
 
     Returns True if anything visible changed.
     """
-    props = mpris_get("Shuffle", "LoopStatus", "PlaybackStatus", "Volume")
+    props = mpris_get("Shuffle", "LoopStatus", "PlaybackStatus", "Volume",
+                      "Position", "Metadata")
     if props is None:
         changed = state["mpris"]
         state["mpris"] = False
         return changed
+
+    now = time.monotonic()
+    position = int(props["Position"]) / 1e6  # microseconds
+    length_entry = props["Metadata"].get("mpris:length") or {}
+    length = int(length_entry.get("data", 0)) / 1e6
+
+    # Where the browser thinks we are, to spot seeks and track changes
+    expected = state["mpris_position"]
+    if state["playback_status"] == "Playing":
+        expected += now - state["mpris_position_at"]
+    position_jumped = (abs(position - expected) > POSITION_JUMP_SECONDS
+                       or abs(length - state["mpris_length"]) > 0.5)
+    state["mpris_position"] = position
+    state["mpris_length"] = length
+    state["mpris_position_at"] = now
 
     volume = float(props["Volume"])
     new = {
@@ -348,7 +378,7 @@ def refresh_mpris():
     }
     changed = any(state[k] != v for k, v in new.items() if k != "mpris_volume")
     state.update(new)
-    return changed
+    return changed or position_jumped
 
 
 def mpris_poll_loop():
