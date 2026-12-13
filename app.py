@@ -43,6 +43,9 @@ state = {
     "mpris_volume": None,  # MPRIS Volume, 0.0 to 1.0
     "muted": False,
     "mpris": False,  # True while shairport's MPRIS interface is reachable
+    "mpris_position": 0.0,  # seconds into the track, from MPRIS Position
+    "mpris_length": 0.0,  # track length in seconds, from MPRIS mpris:length
+    "mpris_position_at": 0.0,  # time.monotonic() when mpris_position was read
 }
 
 # Shairport-sync's MPRIS interface on the system D-Bus. With an AirPlay 2
@@ -54,10 +57,17 @@ MPRIS_DEST = "org.mpris.MediaPlayer2.ShairportSync"
 MPRIS_PATH = "/org/mpris/MediaPlayer2"
 MPRIS_IFACE = "org.mpris.MediaPlayer2.Player"
 MPRIS_POLL_SECONDS = 1.5
+# The browser interpolates progress between updates, so only push a position
+# update when it jumps (seek, track change) by more than this many seconds.
+POSITION_JUMP_SECONDS = 2.0
 LOOP_CYCLE = ["None", "Playlist", "Track"]
 DEFAULT_UNMUTE_VOLUME = 0.5
 unmute_volume = None  # MPRIS volume to restore on unmute
 mpris_error = ""  # last busctl failure, shown in /api/state for debugging
+mpris_enabled = False  # set by init_app from config (mpris.enabled) and busctl
+# Guards the MPRIS fields of state: the poll thread and request threads
+# (control commands, SSE snapshots) both read and write them.
+mpris_lock = threading.RLock()
 
 # Audio sample rate (standard for AirPlay)
 SAMPLE_RATE = 44100
@@ -78,10 +88,23 @@ def load_config(config_path="config.yaml"):
 
 def get_state_dict():
     """Build and return current state as a dictionary."""
+    with mpris_lock:
+        return _get_state_dict()
+
+
+def _get_state_dict():
     duration = 0
     elapsed = 0
     remaining = 0
-    if state["progress_end"] > state["progress_start"]:
+    if state["mpris"] and state["mpris_length"] > 0:
+        # AirPlay 2 senders never send the RTP "prgr" progress, so use MPRIS
+        duration = state["mpris_length"]
+        elapsed = state["mpris_position"]
+        if state["playback_status"] == "Playing":
+            elapsed += time.monotonic() - state["mpris_position_at"]
+        elapsed = min(elapsed, duration)
+        remaining = max(0, duration - elapsed)
+    elif state["progress_end"] > state["progress_start"]:
         duration = (state["progress_end"] - state["progress_start"]) / SAMPLE_RATE
         elapsed = (state["progress_current"] - state["progress_start"]) / SAMPLE_RATE
         remaining = max(0, duration - elapsed)
@@ -308,7 +331,7 @@ def busctl(*args, timeout=3):
 
 def mpris_get(*props):
     """Read MPRIS player properties; return a dict, or None if unavailable."""
-    out = busctl("-j", "get-property", MPRIS_DEST, MPRIS_PATH, MPRIS_IFACE, *props)
+    out = busctl("--json=short", "get-property", MPRIS_DEST, MPRIS_PATH, MPRIS_IFACE, *props)
     if out is None:
         return None
     values = [json.loads(line)["data"] for line in out.splitlines() if line.strip()]
@@ -326,15 +349,45 @@ def mpris_set(prop, signature, value):
 
 
 def refresh_mpris():
-    """Pull shuffle, repeat, play state and volume from MPRIS into state.
+    """Pull shuffle, repeat, play state, volume and progress from MPRIS.
 
-    Returns True if anything visible changed.
+    Returns True if anything the browser shows changed.
     """
+    with mpris_lock:
+        return _refresh_mpris()
+
+
+def _refresh_mpris():
+    if not mpris_enabled:
+        changed = state["mpris"]
+        state["mpris"] = False
+        return changed
+
     props = mpris_get("Shuffle", "LoopStatus", "PlaybackStatus", "Volume")
     if props is None:
         changed = state["mpris"]
         state["mpris"] = False
         return changed
+
+    # Progress is read separately, so that if it fails (e.g. no track yet)
+    # the controls above keep working; the bar then falls back to prgr.
+    now = time.monotonic()
+    position = length = 0.0
+    progress = mpris_get("Position", "Metadata")
+    if progress is not None:
+        position = int(progress["Position"]) / 1e6  # microseconds
+        length_entry = progress["Metadata"].get("mpris:length") or {}
+        length = int(length_entry.get("data", 0)) / 1e6
+
+    # Where the browser thinks we are, to spot seeks and track changes
+    expected = state["mpris_position"]
+    if state["playback_status"] == "Playing":
+        expected += now - state["mpris_position_at"]
+    position_jumped = (abs(position - expected) > POSITION_JUMP_SECONDS
+                       or abs(length - state["mpris_length"]) > 0.5)
+    state["mpris_position"] = position
+    state["mpris_length"] = length
+    state["mpris_position_at"] = now
 
     volume = float(props["Volume"])
     new = {
@@ -348,7 +401,7 @@ def refresh_mpris():
     }
     changed = any(state[k] != v for k, v in new.items() if k != "mpris_volume")
     state.update(new)
-    return changed
+    return changed or position_jumped
 
 
 def mpris_poll_loop():
@@ -368,9 +421,18 @@ def mpris_command(command):
     Returns True if handled, False if MPRIS is unavailable (caller falls back
     to MQTT where that makes sense).
     """
+    # Held throughout so a poll can't change state between reading the
+    # current shuffle/repeat/volume and setting the new value.
+    with mpris_lock:
+        return _mpris_command(command)
+
+
+def _mpris_command(command):
     global unmute_volume
-    refresh_mpris()
+    changed = refresh_mpris()
     if not state["mpris"]:
+        if changed:
+            notify_clients()
         return False
 
     ok = False
@@ -388,6 +450,7 @@ def mpris_command(command):
             ok = mpris_set("Volume", "d", 0.0)
     if ok:
         refresh_mpris()
+    if ok or changed:
         notify_clients()
     return ok
 
@@ -507,11 +570,13 @@ def control(command):
 
 def init_app():
     """Initialize the application (config and MQTT)."""
-    global config
+    global config, mpris_enabled
     if config is None:
         config = load_config()
         setup_mqtt()
-        if config.get("mpris", {}).get("enabled", True) and shutil.which("busctl"):
+        mpris_enabled = bool(config.get("mpris", {}).get("enabled", True)
+                             and shutil.which("busctl"))
+        if mpris_enabled:
             threading.Thread(target=mpris_poll_loop, daemon=True).start()
             print("Polling shairport-sync MPRIS for shuffle/repeat/play state", flush=True)
 
